@@ -1,0 +1,28 @@
+# Object files
+*.o
+*.ko
+*.obj
+*.elf
+
+# Executables
+*.exe
+*.out
+*.app
+sds_demo
+test_sds
+
+# Debug
+*.dSYM/
+*.su
+*.idb
+*.pdb
+
+# Prerequisites
+*.d
+
+# Editor / OS
+.DS_Store
+*~
+*.swp
+.vscode/
+.idea/
