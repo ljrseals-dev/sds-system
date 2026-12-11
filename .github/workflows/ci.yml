@@ -1,0 +1,29 @@
+name: SDS CI
+on:
+  push:
+    branches: [main, sds-0.2-hardening]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  test:
+    name: \${{ matrix.compiler }} / tests + sanitizers
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select compiler
+        run: |
+          if [ "\${{ matrix.compiler }}" = "gcc" ]; then
+            echo "CC=gcc" >> "$GITHUB_ENV"
+          else
+            echo "CC=clang" >> "$GITHUB_ENV"
+          fi
+      - name: Build demo
+        run: make clean all
+      - name: Run tests
+        run: make test
+      - name: Run ASan and UBSan
+        run: make sanitize
