@@ -1,92 +1,225 @@
-#include <stdlib.h>
-#include <string.h>
 #include "sds.h"
 
-sds sdsnewlen(const void *init, size_t initlen) {
-    struct sdshdr8 *sh;
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 
-    /* header + string + null terminator */
-    sh = malloc(sizeof(struct sdshdr8) + initlen + 1);
-    if (sh == NULL) return NULL;
+static void *default_malloc(void *context, size_t size) {
+    (void)context;
+    return malloc(size);
+}
 
-    sh->len = (uint8_t)initlen;
-    sh->alloc = (uint8_t)initlen;
-    sh->flags = 0; /* sdshdr8 */
+static void *default_realloc(void *context, void *ptr, size_t size) {
+    (void)context;
+    return realloc(ptr, size);
+}
 
-    if (init && initlen) {
-        memcpy(sh->buf, init, initlen);
+static void default_free(void *context, void *ptr) {
+    (void)context;
+    free(ptr);
+}
+
+static const sds_allocator default_allocator = {
+    default_malloc, default_realloc, default_free, NULL
+};
+
+static int allocator_valid(const sds_allocator *allocator) {
+    return allocator != NULL && allocator->malloc_fn != NULL &&
+           allocator->realloc_fn != NULL && allocator->free_fn != NULL;
+}
+
+sds sdsnewlen_with_allocator(const void *init, size_t initlen,
+                             const sds_allocator *allocator) {
+    struct sdshdr8 *header;
+    const size_t header_size = offsetof(struct sdshdr8, buf);
+
+    if (initlen > UINT8_MAX || initlen > SIZE_MAX - header_size - 1U ||
+        !allocator_valid(allocator)) {
+        return NULL;
     }
-    sh->buf[initlen] = '\0';
 
-    /* Return pointer to the buffer, not the header */
-    return sh->buf;
+    header = allocator->malloc_fn(allocator->context,
+                                  header_size + initlen + 1U);
+    if (header == NULL) {
+        return NULL;
+    }
+
+    header->len = (uint8_t)initlen;
+    header->alloc = (uint8_t)initlen;
+    header->flags = 0;
+    header->allocator = *allocator;
+
+    if (init != NULL && initlen != 0U) {
+        memcpy(header->buf, init, initlen);
+    } else if (initlen != 0U) {
+        memset(header->buf, 0, initlen);
+    }
+
+    header->buf[initlen] = '\0';
+    return header->buf;
+}
+
+sds sdsnewlen(const void *init, size_t initlen) {
+    return sdsnewlen_with_allocator(init, initlen, &default_allocator);
 }
 
 sds sdsnew(const char *init) {
-    size_t initlen = (init == NULL) ? 0 : strlen(init);
-    return sdsnewlen(init, initlen);
+    if (init == NULL) {
+        return sdsnewlen(NULL, 0U);
+    }
+    return sdsnewlen(init, strlen(init));
 }
 
-void sdsfree(sds s) {
-    if (s == NULL) return;
-    free(SDS_HDR(s));
-}
+void sdsfree(sds value) {
+    struct sdshdr8 *header;
+    sds_allocator allocator;
 
-size_t sdslen(const sds s) {
-    return SDS_HDR(s)->len;
-}
-
-size_t sdsavail(const sds s) {
-    struct sdshdr8 *sh = SDS_HDR(s);
-    return sh->alloc - sh->len;
-}
-
-sds sdsMakeRoomFor(sds s, size_t addlen) {
-    struct sdshdr8 *sh = SDS_HDR(s);
-    size_t avail = sdsavail(s);
-    if (avail >= addlen) return s; /* already enough space */
-
-    size_t len = sh->len;
-    size_t newlen = len + addlen;
-
-    /*
-     * Simplified growth for the uint8_t demo:
-     * double while under the 255 limit, otherwise allocate exactly what is needed.
-     * (A real Redis SDS would promote to sdshdr16 / sdshdr32 / sdshdr64.)
-     */
-    if (newlen < 255) {
-        newlen *= 2;
-        if (newlen > 255) newlen = 255;
-    } else {
-        newlen = len + addlen;
-        if (newlen > 255) {
-            /* Cannot grow further with sdshdr8; fail for this demo */
-            return NULL;
-        }
+    if (value == NULL) {
+        return;
     }
 
-    struct sdshdr8 *new_sh = realloc(sh, sizeof(struct sdshdr8) + newlen + 1);
-    if (new_sh == NULL) return NULL;
-
-    new_sh->alloc = (uint8_t)newlen;
-    return new_sh->buf;
+    header = SDS_HDR(value);
+    allocator = header->allocator;
+    allocator.free_fn(allocator.context, header);
 }
 
-sds sdscatlen(sds s, const void *t, size_t len) {
-    size_t curlen = sdslen(s);
-
-    s = sdsMakeRoomFor(s, len);
-    if (s == NULL) return NULL;
-
-    struct sdshdr8 *sh = SDS_HDR(s);
-    memcpy(s + curlen, t, len);
-
-    sh->len = (uint8_t)(curlen + len);
-    s[sh->len] = '\0';
-
-    return s;
+size_t sdslen(const sds value) {
+    return value == NULL ? 0U : (size_t)SDS_HDR(value)->len;
 }
 
-sds sdscat(sds s, const char *t) {
-    return sdscatlen(s, t, strlen(t));
+size_t sdsavail(const sds value) {
+    struct sdshdr8 *header;
+
+    if (value == NULL) {
+        return 0U;
+    }
+
+    header = SDS_HDR(value);
+    return (size_t)header->alloc - (size_t)header->len;
+}
+
+sds sdsMakeRoomFor(sds value, size_t addlen) {
+    struct sdshdr8 *header;
+    struct sdshdr8 *grown;
+    size_t required;
+    size_t capacity;
+    const size_t header_size = offsetof(struct sdshdr8, buf);
+
+    if (value == NULL) {
+        return NULL;
+    }
+
+    header = SDS_HDR(value);
+    if (addlen <= (size_t)header->alloc - (size_t)header->len) {
+        return value;
+    }
+
+    if (addlen > (size_t)UINT8_MAX - (size_t)header->len) {
+        return NULL;
+    }
+
+    required = (size_t)header->len + addlen;
+    capacity = header->alloc == 0U ? 1U : (size_t)header->alloc * 2U;
+    if (capacity < required) {
+        capacity = required;
+    }
+    if (capacity > UINT8_MAX) {
+        capacity = UINT8_MAX;
+    }
+
+    grown = header->allocator.realloc_fn(
+        header->allocator.context, header, header_size + capacity + 1U);
+    if (grown == NULL) {
+        return NULL;
+    }
+
+    grown->alloc = (uint8_t)capacity;
+    return grown->buf;
+}
+
+/* Snapshot overlapping input before reallocating, so self-append is safe. */
+static int source_overlaps_allocation(const sds value, const void *source,
+                                      size_t length) {
+    uintptr_t source_begin;
+    uintptr_t source_end;
+    uintptr_t allocation_begin;
+    uintptr_t allocation_end;
+    size_t allocation_size;
+
+    if (source == NULL || length == 0U) {
+        return 0;
+    }
+
+    source_begin = (uintptr_t)source;
+    if (length > UINTPTR_MAX - source_begin) {
+        return 1;
+    }
+    source_end = source_begin + length;
+
+    allocation_begin = (uintptr_t)SDS_HDR(value);
+    allocation_size = offsetof(struct sdshdr8, buf) +
+                      (size_t)SDS_HDR(value)->alloc + 1U;
+    if (allocation_size > UINTPTR_MAX - allocation_begin) {
+        return 1;
+    }
+    allocation_end = allocation_begin + allocation_size;
+
+    return source_begin < allocation_end && allocation_begin < source_end;
+}
+
+sds sdscatlen(sds value, const void *source, size_t length) {
+    struct sdshdr8 *header;
+    size_t old_length;
+    void *snapshot = NULL;
+    const void *append_source = source;
+    sds result;
+
+    if (value == NULL || (source == NULL && length != 0U)) {
+        return NULL;
+    }
+    if (length == 0U) {
+        return value;
+    }
+
+    header = SDS_HDR(value);
+    old_length = header->len;
+    if (length > (size_t)UINT8_MAX - old_length) {
+        return NULL;
+    }
+
+    if (source_overlaps_allocation(value, source, length)) {
+        snapshot = header->allocator.malloc_fn(header->allocator.context,
+                                               length);
+        if (snapshot == NULL) {
+            return NULL;
+        }
+        memcpy(snapshot, source, length);
+        append_source = snapshot;
+    }
+
+    result = sdsMakeRoomFor(value, length);
+    if (result == NULL) {
+        if (snapshot != NULL) {
+            header->allocator.free_fn(header->allocator.context, snapshot);
+        }
+        return NULL;
+    }
+
+    header = SDS_HDR(result);
+    memmove(result + old_length, append_source, length);
+    header->len = (uint8_t)(old_length + length);
+    result[header->len] = '\0';
+
+    if (snapshot != NULL) {
+        header->allocator.free_fn(header->allocator.context, snapshot);
+    }
+
+    return result;
+}
+
+sds sdscat(sds value, const char *source) {
+    if (value == NULL || source == NULL) {
+        return NULL;
+    }
+    return sdscatlen(value, source, strlen(source));
 }

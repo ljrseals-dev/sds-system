@@ -1,0 +1,21 @@
+name: SDS CI
+on:
+  push:
+    branches: [main, sds-0.2-hardening]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test with GCC
+        run: |
+          make clean all CC=gcc
+          make test CC=gcc
+          make sanitize CC=gcc
+      - name: Build and test with Clang
+        run: |
+          make clean all CC=clang
+          make test CC=clang
+          make sanitize CC=clang
