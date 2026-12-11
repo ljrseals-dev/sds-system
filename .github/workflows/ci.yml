@@ -6,24 +6,16 @@ on:
   workflow_dispatch:
 jobs:
   test:
-    name: \${{ matrix.compiler }} / tests + sanitizers
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        compiler: [gcc, clang]
     steps:
       - uses: actions/checkout@v4
-      - name: Select compiler
+      - name: Build and test with GCC
         run: |
-          if [ "\${{ matrix.compiler }}" = "gcc" ]; then
-            echo "CC=gcc" >> "$GITHUB_ENV"
-          else
-            echo "CC=clang" >> "$GITHUB_ENV"
-          fi
-      - name: Build demo
-        run: make clean all
-      - name: Run tests
-        run: make test
-      - name: Run ASan and UBSan
-        run: make sanitize
+          make clean all CC=gcc
+          make test CC=gcc
+          make sanitize CC=gcc
+      - name: Build and test with Clang
+        run: |
+          make clean all CC=clang
+          make test CC=clang
+          make sanitize CC=clang
